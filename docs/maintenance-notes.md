@@ -45,3 +45,7 @@ These changes have offline regression and generated-video coverage. They do not 
 Tracked overlays encode to a temporary video in the destination directory. The final video is replaced only after frame-range and dimension validation and encoder finalization succeed. A reported rendering, finalization, or replacement error preserves any existing overlay and removes the temporary video; when no overlay existed, the failed run does not publish one.
 
 The video and `boxes_tracked.json` are separate replacements, not a joint transaction: a later JSON publication failure can leave a new video alongside the previous JSON. Detector pipeline video outputs retain the partial-output limitation described above. Regression tests use generated MP4s and simulated codec/replacement failures; they do not establish real-video detection accuracy.
+
+## MP4 output dimensions (2026-12-15)
+
+Detector `--save-video` and tracked overlays now reject an odd input width or height before opening the MP4 encoder. The encoder otherwise silently drops the last column or row, so a successful export could disagree with the source dimensions and detection coordinates. The error preserves existing outputs; callers can explicitly resize or pad their source to even dimensions before exporting video. Detection without `--save-video` still accepts odd dimensions and retains the full size in JSON and PNG maps.

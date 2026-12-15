@@ -38,6 +38,8 @@ def _open_capture(input_path: str | Path) -> cv2.VideoCapture:
 
 
 def _create_writer(path: Path, fps: float, size: tuple[int, int]) -> cv2.VideoWriter:
+    if size[0] % 2 or size[1] % 2:
+        raise ValueError("MP4 output dimensions must be even to avoid codec cropping")
     writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), float(fps), size)
     if not writer.isOpened():
         writer.release()
