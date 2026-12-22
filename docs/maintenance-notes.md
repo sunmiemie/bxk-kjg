@@ -32,7 +32,7 @@ The following follow-up work was also actually implemented on 2026-10-21:
 
 - Synthetic MP4 dimensions must be even so codecs do not silently crop an edge. Target sizes are exact pixel extents, must fit with a two-pixel margin, and no longer gain an inclusive endpoint pixel. Frame counts, FPS and dimensions are validated before output creation. `synthetic.seed` controls a local random generator (default 42) and is included in saved configuration.
 - Source JSON records image dimensions, reported frame count, effective/reported FPS and whether fallback was needed. Frame timestamps are explicitly estimated as `frame_index / fps`; these are not container presentation timestamps or support for variable-frame-rate timing. Registration methods and their totals are recorded for diagnosis.
-- JSON results are serialized with finite values and replaced atomically from a temporary file in the same directory. Existing result JSON survives failed replacement. At this stage video outputs were not transactional; the detector pipeline still may leave partial videos on failure. PNG maps use in-memory encoding and Python file paths for Windows Unicode paths.
+- JSON results are serialized with finite values and replaced atomically from a temporary file in the same directory. Existing result JSON survives failed replacement. At this stage detector failures could leave partial videos. PNG maps use in-memory encoding and Python file paths for Windows Unicode paths.
 - ORB/OpenCV failures and degenerate affine estimates fall back to phase/identity registration. Pixels lacking complete previous-frame interpolation support are excluded from temporal difference and history. This prevents border replication from creating apparent motion but can miss genuine objects newly entering the view; static detection remains separate.
 - Temporal APIs reject incompatible shapes and invalid intensity/range parameters. One-pixel-wide or one-pixel targets now follow the requested area filters rather than an implicit width/height veto. Border margins use the exact inner rectangle, and zero history never creates candidates at a zero candidate threshold.
 - Threshold statistics and normalization use only the supplied valid ROI. Excluded pixels cannot move the selected threshold. Morphology accepts explicit positive odd kernels and canonicalizes boolean/nonzero masks to 0/255. Region expansion clips even wholly outside boxes to valid empty origins; component scores require normalized saliency and safe matching shapes.
@@ -44,8 +44,14 @@ These changes have offline regression and generated-video coverage. They do not 
 
 Tracked overlays encode to a temporary video in the destination directory. The final video is replaced only after frame-range and dimension validation and encoder finalization succeed. A reported rendering, finalization, or replacement error preserves any existing overlay and removes the temporary video; when no overlay existed, the failed run does not publish one.
 
-The video and `boxes_tracked.json` are separate replacements, not a joint transaction: a later JSON publication failure can leave a new video alongside the previous JSON. Detector pipeline video outputs retain the partial-output limitation described above. Regression tests use generated MP4s and simulated codec/replacement failures; they do not establish real-video detection accuracy.
+The video and `boxes_tracked.json` are replaced separately. A later JSON publication failure can leave a new video alongside the previous JSON. Regression tests use generated MP4s and simulated codec/replacement failures.
 
 ## MP4 output dimensions (2026-12-15)
 
 Detector `--save-video` and tracked overlays now reject an odd input width or height before opening the MP4 encoder. The encoder otherwise silently drops the last column or row, so a successful export could disagree with the source dimensions and detection coordinates. The error preserves existing outputs; callers can explicitly resize or pad their source to even dimensions before exporting video. Detection without `--save-video` still accepts odd dimensions and retains the full size in JSON and PNG maps.
+
+## Detector video publication (2026-12-22)
+
+With `--save-video`, the detector encodes both MP4s in a temporary directory under the output directory. It closes both writers and the capture and checks for missing or empty files before replacing either video. Reported processing or encoder errors during this stage leave existing videos intact. The size check cannot detect silent frame loss in a nonempty file.
+
+The detector replaces `overlay.mp4`, `saliency.mp4` and `boxes.json` individually. A later replacement failure can leave a mix of new and previous results. PNG maps are written as frames are processed.

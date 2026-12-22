@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import math
 from collections import Counter
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import numpy as np
@@ -45,6 +47,22 @@ def _create_writer(path: Path, fps: float, size: tuple[int, int]) -> cv2.VideoWr
         writer.release()
         raise RuntimeError(f"Could not open video writer: {path}")
     return writer
+
+
+@contextmanager
+def _stage_videos(output_dir: Path):
+    """Publish each MP4 only after both encoders have finished successfully."""
+    with TemporaryDirectory(dir=output_dir, prefix=".vasts-") as directory:
+        staged = Path(directory)
+        yield staged
+        videos = (staged / "overlay.mp4", staged / "saliency.mp4")
+        for video in videos:
+            if video.stat().st_size == 0:
+                raise OSError(f"Encoder produced an empty video: {video.name}")
+            if (output_dir / video.name).is_dir():
+                raise IsADirectoryError(str(output_dir / video.name))
+        for video in videos:
+            video.replace(output_dir / video.name)
 
 
 def _capture_fps(capture) -> float:
@@ -157,11 +175,12 @@ def run_pipeline(
         if input_resolved == (out_dir / name).resolve():
             raise ValueError("Input video must not be one of the output files")
     out_dir.mkdir(parents=True, exist_ok=True)
-    capture = _open_capture(input_path)
-
-    overlay_writer = None
-    saliency_writer = None
-    try:
+    video_outputs = _stage_videos(out_dir) if save_video else nullcontext()
+    with video_outputs as video_dir, ExitStack() as resources:
+        capture = _open_capture(input_path)
+        resources.callback(capture.release)
+        overlay_writer = None
+        saliency_writer = None
         fps = _capture_fps(capture)
         ok, frame = capture.read()
         if not ok:
@@ -183,9 +202,11 @@ def run_pipeline(
             first_boxes = detect_static_dark_blobs(prev_gray, valid_roi, **{k: v for k, v in cfg["static_target"].items() if k != "enabled"})
             first_boxes = deduplicate_boxes(_filter_boxes(first_boxes, cfg["box_filter"]), center_distance=10.0)
         frames: list[dict[str, Any]] = [{"frame_index": 0, "timestamp_seconds": 0.0, "registration_method": "initial", "boxes": first_boxes}]
-        if save_video:
-            overlay_writer = _create_writer(out_dir / "overlay.mp4", fps, (width, height))
-            saliency_writer = _create_writer(out_dir / "saliency.mp4", fps, (width, height))
+        if video_dir is not None:
+            overlay_writer = _create_writer(video_dir / "overlay.mp4", fps, (width, height))
+            resources.callback(overlay_writer.release)
+            saliency_writer = _create_writer(video_dir / "saliency.mp4", fps, (width, height))
+            resources.callback(saliency_writer.release)
             overlay_writer.write(_draw_overlay(frame, first_boxes, 0))
             saliency_writer.write(np.zeros_like(frame))
 
@@ -278,12 +299,6 @@ def run_pipeline(
             prev_gray = gray
             frame_index += 1
             frames_processed += 1
-    finally:
-        capture.release()
-        if overlay_writer is not None:
-            overlay_writer.release()
-        if saliency_writer is not None:
-            saliency_writer.release()
 
     payload = {
         "schema_version": 1,
