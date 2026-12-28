@@ -44,7 +44,7 @@ These changes have offline regression and generated-video coverage. They do not 
 
 Tracked overlays encode to a temporary video in the destination directory. The final video is replaced only after frame-range and dimension validation and encoder finalization succeed. A reported rendering, finalization, or replacement error preserves any existing overlay and removes the temporary video; when no overlay existed, the failed run does not publish one.
 
-The video and `boxes_tracked.json` are replaced separately. A later JSON publication failure can leave a new video alongside the previous JSON. Regression tests use generated MP4s and simulated codec/replacement failures.
+At this stage, a later JSON publication failure could leave a new video alongside the previous JSON. Regression tests use generated MP4s and simulated codec/replacement failures.
 
 ## MP4 output dimensions (2026-12-15)
 
@@ -55,3 +55,9 @@ Detector `--save-video` and tracked overlays now reject an odd input width or he
 With `--save-video`, the detector encodes both MP4s in a temporary directory under the output directory. It closes both writers and the capture and checks for missing or empty files before replacing either video. Reported processing or encoder errors during this stage leave existing videos intact. The size check cannot detect silent frame loss in a nonempty file.
 
 The detector replaces `overlay.mp4`, `saliency.mp4` and `boxes.json` individually. A later replacement failure can leave a mix of new and previous results. PNG maps are written as frames are processed.
+
+## Tracking output consistency (2026-12-28)
+
+The tracking CLI now writes the JSON to a staging directory before rendering the overlay. Invalid metadata, JSON write failures and empty video output leave the destination files untouched. Once both outputs are ready, the CLI replaces the JSON first. If replacing the video fails, it restores the previous JSON or removes the new JSON if none existed before.
+
+Each replacement is atomic individually. Interruptions and concurrent writers can still leave mismatched results. If restoring the old JSON also fails, the CLI reports the path to its retained backup for manual recovery.

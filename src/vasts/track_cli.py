@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 import os
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -100,6 +101,44 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(str(exc))
 
 
+def _publish_tracking(input_video, tracked, tracked_path: Path, overlay_path: Path) -> None:
+    """Prepare both outputs, then roll back the smaller JSON if video replacement fails."""
+    for path in (tracked_path, overlay_path):
+        if path.is_dir():
+            raise IsADirectoryError(f"Tracking output is a directory: {path}")
+
+    stage = Path(tempfile.mkdtemp(dir=tracked_path.parent, prefix=".vasts-track-"))
+    keep_backup = False
+    try:
+        staged_json = stage / tracked_path.name
+        staged_video = stage / overlay_path.name
+        write_json_atomic(staged_json, tracked)
+        render_tracked_overlay(input_video, tracked["frames"], staged_video)
+        if staged_video.stat().st_size == 0:
+            raise OSError("Encoder produced an empty tracked video")
+
+        backup = stage / "previous.json"
+        had_json = tracked_path.exists() or tracked_path.is_symlink()
+        if had_json:
+            shutil.copyfile(tracked_path, backup, follow_symlinks=False)
+        os.replace(staged_json, tracked_path)
+        try:
+            os.replace(staged_video, overlay_path)
+        except OSError:
+            if had_json:
+                try:
+                    os.replace(backup, tracked_path)
+                except OSError as exc:
+                    keep_backup = True
+                    raise OSError(f"Failed to restore tracking JSON. Previous result saved at {backup}") from exc
+            else:
+                tracked_path.unlink(missing_ok=True)
+            raise
+    finally:
+        if not keep_backup:
+            shutil.rmtree(stage)
+
+
 def _run(args) -> int:
 
     boxes_path = Path(args.boxes_json)
@@ -107,15 +146,16 @@ def _run(args) -> int:
     tracked = fill_single_track_gaps(payload, max_gap=args.max_gap, max_distance=args.max_distance, max_speed_pixels_per_frame=args.max_speed)
 
     out_dir = Path(args.output_dir)
-    if boxes_path.resolve() == (out_dir / "boxes_tracked.json").resolve():
-        raise ValueError("Tracking output must not overwrite its input boxes JSON")
-    out_dir.mkdir(parents=True, exist_ok=True)
     tracked_path = out_dir / "boxes_tracked.json"
-    render_tracked_overlay(args.input_video, tracked["frames"], out_dir / "overlay_tracked.mp4")
-    write_json_atomic(tracked_path, tracked)
+    overlay_path = out_dir / "overlay_tracked.mp4"
+    inputs = {boxes_path.resolve(), Path(args.input_video).resolve()}
+    if tracked_path.resolve() in inputs or overlay_path.resolve() in inputs:
+        raise ValueError("Tracking outputs must not overwrite the input boxes JSON or video")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    _publish_tracking(args.input_video, tracked, tracked_path, overlay_path)
 
     print(f"Wrote {tracked_path}")
-    print(f"Wrote {out_dir / 'overlay_tracked.mp4'}")
+    print(f"Wrote {overlay_path}")
     return 0
 
 
